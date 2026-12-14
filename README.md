@@ -78,6 +78,7 @@ each admin. They can change their password from ☰ → **Change my password**.
 | **Cancel** | Removes the booking (cancelled bookings are not in the monthly sheet) |
 | **Amount** | Filled in from the rate in Settings (Both nets = 2× the rate), and can be changed |
 | **WhatsApp** | After saving, tap **WhatsApp** to send the customer a confirmation message |
+| **Speed** | Each phone keeps a copy of the bookings a month at a time, so switching days, weeks and months is instant. The app opens straight away from that copy and refreshes it in the background. The server keeps a 10-minute cache too, so if you edit the Google Sheet by hand, the website shows it within 10 minutes. |
 | **Sync** | Every phone refreshes every minute, and again whenever the app is reopened |
 
 **Monthly email (automatic).** On the 1st of each month at about 1 AM, the script emails last month's bookings as an

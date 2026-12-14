@@ -42,6 +42,8 @@ function route_(req) {
   var user = auth_(req.token);
   switch (action) {
     case 'me': return { user: publicAdmin_(user), settings: getSettings_() };
+    // One call when the app opens or refreshes: who I am, the settings and the bookings.
+    case 'boot': return { user: publicAdmin_(user), settings: getSettings_(), bookings: listBookings_(req) };
     case 'list': return listBookings_(req);
     case 'save': return saveBooking_(req, user);
     case 'saveMany': return saveMany_(req, user);
@@ -136,18 +138,60 @@ function hourLabel_(h) {
   return (hh % 12 || 12) + (hh < 12 ? ' AM' : ' PM');
 }
 
+/* ───────────────────────── Speed: short-term cache ─────────────────────────
+ * Reading the Sheet is the slow part of every request, so admins, settings and bookings are
+ * kept in Apps Script's free cache for up to 10 minutes. Every change clears the cache, so
+ * the website never shows stale data. Changes made by hand in the Sheet show within 10 minutes.
+ */
+var CACHE_SECONDS = 600;
+function cache_() { return CacheService.getScriptCache(); }
+
+function cacheGetJson_(key) {
+  try {
+    var c = cache_(), n = Number(c.get(key + '_n') || 0);
+    if (!n) return null;
+    var keys = [];
+    for (var i = 0; i < n; i++) keys.push(key + '_' + i);
+    var parts = c.getAll(keys), str = '';
+    for (var j = 0; j < n; j++) {
+      if (parts[keys[j]] == null) return null;
+      str += parts[keys[j]];
+    }
+    return JSON.parse(str);
+  } catch (e) {
+    return null;
+  }
+}
+
+function cachePutJson_(key, value) {
+  try {
+    var str = JSON.stringify(value), size = 30000, parts = {}, n = Math.max(1, Math.ceil(str.length / size));
+    if (n > 60) return; // too big to cache: just read the Sheet
+    for (var i = 0; i < n; i++) parts[key + '_' + i] = str.substr(i * size, size);
+    var c = cache_();
+    c.putAll(parts, CACHE_SECONDS);
+    c.put(key + '_n', String(n), CACHE_SECONDS);
+  } catch (e) { /* cache is only a speed-up */ }
+}
+
+function cacheClear_(key) { try { cache_().remove(key + '_n'); } catch (e) { /* ignore */ } }
+
 /* ───────────────────────── Settings ───────────────────────── */
 
 function getSettings_() {
+  var cached = cacheGetJson_('settings');
+  if (cached) return cached;
   var s = {};
   Object.keys(DEFAULT_SETTINGS).forEach(function (k) { s[k] = DEFAULT_SETTINGS[k]; });
   readAll_(sheet_('Settings', SETTING_COLS), SETTING_COLS).forEach(function (r) { s[r.key] = r.value; });
-  return {
+  var out = {
     openHour: parseInt(s.openHour, 10),
     closeHour: parseInt(s.closeHour, 10),
     rate: Number(s.rate) || 0,
     countryCode: String(s.countryCode).replace(/\D/g, '') || '91'
   };
+  cachePutJson_('settings', out);
+  return out;
 }
 
 function saveSettings_(input) {
@@ -162,12 +206,24 @@ function saveSettings_(input) {
     { key: 'openHour', value: open }, { key: 'closeHour', value: close },
     { key: 'rate', value: rate }, { key: 'countryCode', value: cc }
   ]);
+  cacheClear_('settings');
   return getSettings_();
 }
 
 /* ───────────────────────── Admins & login ───────────────────────── */
 
-function admins_() { return readAll_(sheet_('Admins', ADMIN_COLS), ADMIN_COLS); }
+function adminsFresh_() {
+  var list = readAll_(sheet_('Admins', ADMIN_COLS), ADMIN_COLS);
+  cachePutJson_('admins', list);
+  return list;
+}
+function admins_() { return cacheGetJson_('admins') || adminsFresh_(); }
+// Writes always look the row up again in the Sheet, so a cached row number is never used.
+function freshAdminRow_(username) {
+  var a = adminsFresh_().filter(function (x) { return x.username === username; })[0];
+  if (!a) throw fail_('Admin not found.');
+  return a._row;
+}
 
 function findAdmin_(username) {
   var u = String(username || '').trim().toLowerCase();
@@ -203,11 +259,12 @@ function createAdmin_(d, role) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    if (admins_().some(function (a) { return a.username === username; })) throw fail_('That username is already taken.');
+    if (adminsFresh_().some(function (a) { return a.username === username; })) throw fail_('That username is already taken.');
     var salt = Utilities.getUuid();
     var rec = { username: username, name: name, email: email, role: role, salt: salt, hash: hash_(salt, String(d.password)), ver: 1, active: 'yes' };
     var sh = sheet_('Admins', ADMIN_COLS);
     writeRow_(sh, sh.getLastRow() + 1, ADMIN_COLS.map(function (c) { return rec[c]; }));
+    cacheClear_('admins');
     return rec;
   } finally {
     lock.releaseLock();
@@ -215,7 +272,8 @@ function createAdmin_(d, role) {
 }
 
 function saveAdminRow_(a) {
-  writeRow_(sheet_('Admins', ADMIN_COLS), a._row, ADMIN_COLS.map(function (c) { return a[c]; }));
+  writeRow_(sheet_('Admins', ADMIN_COLS), freshAdminRow_(a.username), ADMIN_COLS.map(function (c) { return a[c]; }));
+  cacheClear_('admins');
 }
 
 function updateAdmin_(d) {
@@ -249,7 +307,8 @@ function removeAdmin_(username, me) {
   var a = findAdmin_(username);
   if (!a) throw fail_('Admin not found.');
   if (a.role === 'super' || a.username === me.username) throw fail_('The Super Admin cannot be removed.');
-  sheet_('Admins', ADMIN_COLS).deleteRow(a._row);
+  sheet_('Admins', ADMIN_COLS).deleteRow(freshAdminRow_(a.username));
+  cacheClear_('admins');
   return true;
 }
 
@@ -319,7 +378,9 @@ function sortBookings_(a, b) {
 
 function listBookings_(req) {
   var from = String(req.from || '0000-01-01'), to = String(req.to || '9999-12-31');
-  return readAll_(bookingsSheet_(), BOOKING_COLS)
+  var rows = cacheGetJson_('bookings');
+  if (!rows) { rows = readAll_(bookingsSheet_(), BOOKING_COLS); cachePutJson_('bookings', rows); }
+  return rows
     .filter(function (r) { return r.date >= from && r.date <= to; })
     .map(toBooking_).sort(sortBookings_);
 }
@@ -393,6 +454,7 @@ function saveMany_(req, user) {
     });
     sh.getRange(sh.getLastRow() + 1, 1, recs.length, BOOKING_COLS.length).setNumberFormat('@')
       .setValues(recs.map(function (r) { return BOOKING_COLS.map(function (c) { return r[c] == null ? '' : String(r[c]); }); }));
+      cacheClear_('bookings');
     return recs.map(toBooking_);
   } finally {
     lock.releaseLock();
@@ -423,6 +485,7 @@ function saveBooking_(req, user) {
     Object.keys(b).forEach(function (k) { rec[k] = b[k]; });
     if (existing) { rec.updatedBy = user.name; rec.updatedAt = now; }
     writeRow_(sh, existing ? existing._row : sh.getLastRow() + 1, BOOKING_COLS.map(function (c) { return rec[c]; }));
+    cacheClear_('bookings');
     return toBooking_(rec);
   } finally {
     lock.releaseLock();
@@ -442,9 +505,11 @@ function cancelBooking_(req) {
     if (req.series && r.groupId) {
       var keep = rows.filter(function (x) { return !(x.groupId === r.groupId && x.date >= r.date); });
       rewrite_(sh, BOOKING_COLS, keep);
+      cacheClear_('bookings');
       return { removed: rows.length - keep.length };
     }
     sh.deleteRow(r._row);
+    cacheClear_('bookings');
     return { removed: 1 };
   } finally {
     lock.releaseLock();
@@ -541,6 +606,7 @@ function monthlyJob() {
   try {
     var sh = bookingsSheet_();
     rewrite_(sh, BOOKING_COLS, readAll_(sh, BOOKING_COLS).filter(function (r) { return !sent[r.id]; }));
+    cacheClear_('bookings');
   } finally {
     lock.releaseLock();
   }
@@ -570,6 +636,7 @@ function setup_() {
   var book = SpreadsheetApp.getActiveSpreadsheet();
   props_().setProperty('SHEET_ID', book.getId());
   if (!props_().getProperty('TOKEN_SECRET')) props_().setProperty('TOKEN_SECRET', Utilities.getUuid() + Utilities.getUuid());
+  ['admins', 'settings', 'bookings'].forEach(cacheClear_);
   bookingsSheet_();
   sheet_('Admins', ADMIN_COLS);
   var st = sheet_('Settings', SETTING_COLS);

@@ -9,7 +9,7 @@ const { load } = require('./gas-shim');
 const root = path.join(__dirname, '..');
 const outDir = path.join(__dirname, 'out');
 fs.mkdirSync(outDir, { recursive: true });
-const gas = load(path.join(root, 'apps-script', 'Code.gs'), { outDir });
+const gas = load(process.env.CODE || path.join(root, 'apps-script', 'Code.gs'), { outDir });
 const G = gas.ctx;
 
 // Seed: set up sheets, two accounts and a few bookings.
@@ -30,16 +30,19 @@ const owner = G.findAdmin_('boss'), ravi = G.findAdmin_('ravi');
   [ravi, { date: day(-2), net: 'L', start: 6, end: 8, name: 'Old booking', phone: '9000000003', amount: 1000, paid: 'Paid' }],
 ].forEach(([u, b]) => G.saveBooking_({ booking: b }, u));
 
+const DELAY = Number(process.env.DELAY || 250); // DELAY=1500 feels like the real Google script
+const calls = [];
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
 http.createServer((req, res) => {
   if (req.method === 'POST' && req.url === '/api') {
     let body = '';
     req.on('data', (c) => (body += c));
     req.on('end', () => setTimeout(() => {
+      try { calls.push(JSON.parse(body).action); } catch (e) { /* ignore */ }
       const out = G.doPost({ postData: { contents: body } }).getContent();
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(out);
-    }, 250)); // Apps Script is not instant; mimic a little delay
+    }, DELAY)); // Apps Script is not instant; mimic its delay
     return;
   }
   if (req.url === '/config.js') {
@@ -50,6 +53,10 @@ http.createServer((req, res) => {
     const result = G.monthlyJob();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ result, mails: gas.mails.map((m) => ({ to: m.to, subject: m.subject, body: m.body })) }, null, 2));
+  }
+  if (req.url === '/__calls') { // which server calls the website made (then resets the list)
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify(calls.splice(0)));
   }
   if (req.url === '/__sheet') { // peek at the Bookings tab
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -65,4 +72,4 @@ http.createServer((req, res) => {
   if (!file.startsWith(root) || !types[path.extname(file)] || !fs.existsSync(file)) { res.writeHead(404); return res.end('Not found'); }
   res.writeHead(200, { 'Content-Type': types[path.extname(file)], 'Cache-Control': 'no-store' });
   fs.createReadStream(file).pipe(res);
-}).listen(4321, () => console.log('Test server: http://localhost:4321  (boss/boss123, ravi/ravi123)'));
+}).listen(Number(process.env.PORT || 4321), () => console.log('Test server: http://localhost:' + (process.env.PORT || 4321) + '  (boss/boss123, ravi/ravi123)'));

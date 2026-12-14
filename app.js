@@ -17,7 +17,9 @@
     settings: null,
     view: localStorage.getItem('nb_view') || 'day',
     date: '',
-    cache: {},
+    months: {},     // 'YYYY-MM' -> { list, at }
+    upcoming: null, // { list, at }
+    booted: false,
     query: ''
   };
 
@@ -92,8 +94,9 @@
   }
 
   function logout(expired) {
-    S.token = ''; S.user = null; S.cache = {};
+    S.token = ''; S.user = null; S.months = {}; S.upcoming = null; S.booted = false;
     localStorage.removeItem('nb_token');
+    localStorage.removeItem('nb_data');
     closeModal(); closeMenu();
     showLogin(expired ? 'Your session ended. Please log in again.' : '');
   }
@@ -106,7 +109,8 @@
     $('#loginError').textContent = '';
     api('login', { username: f.username.value, password: f.password.value })
       .then(function (r) {
-        S.token = r.token; S.user = r.user; S.settings = r.settings;
+        S.token = r.token; S.user = r.user; S.settings = r.settings; S.booted = true;
+        S.months = {}; S.upcoming = null;
         localStorage.setItem('nb_token', r.token);
         f.password.value = '';
         startApp();
@@ -115,12 +119,16 @@
       .finally(function () { btn.disabled = false; btn.textContent = 'Log in'; });
   });
 
-  function startApp() {
-    $('#login').classList.add('hidden');
-    $('#app').classList.remove('hidden');
+  function showUser() {
     $('#menuUser').innerHTML = '<b>' + esc(S.user.name) + '</b><br><small>' +
       (S.user.role === 'super' ? 'Super Admin' : 'Admin') + ' · ' + esc(S.user.username) + '</small>';
     $('#superItems').classList.toggle('hidden', S.user.role !== 'super');
+  }
+
+  function startApp() {
+    $('#login').classList.add('hidden');
+    $('#app').classList.remove('hidden');
+    showUser();
     if (!S.date) S.date = today();
     setView(S.view);
   }
@@ -143,28 +151,141 @@
     return [today(), '9999-12-31'];
   }
 
-  var loadSeq = 0;
-  function load(silent) {
-    var r = range(), key = S.view + '|' + r[0] + '|' + r[1], seq = ++loadSeq;
-    renderDateBar();
-    if (S.cache[key]) render(S.cache[key]);
-    else if (!silent) $('#view').innerHTML = '<p class="empty">Loading…</p>';
-    return api('list', { from: r[0], to: r[1] })
-      .then(function (list) {
-        S.cache[key] = list;
-        if (seq === loadSeq) render(list);
-      })
-      .catch(function (err) {
-        if (!S.token) return;
-        if (!silent) toast(err.message, true);
-        if (seq === loadSeq && !S.cache[key]) {
-          $('#view').innerHTML = '<p class="empty">Could not load bookings.<br><br><button class="btn" id="retry">Try again</button></p>';
-          $('#retry').onclick = function () { load(); };
-        }
+  /* ───────── Data kept on the phone (for speed) ─────────
+   * Each call to Google takes 1–3 seconds, so bookings are loaded a whole month at a time
+   * (plus the next month) and kept here. Moving between days and weeks is then instant.
+   * Anything older than a minute is refreshed quietly in the background.
+   */
+  var FRESH_MS = 60000;
+  function monthKey(d) { return d.slice(0, 7); }
+  function shiftMonth(k, n) { var d = new Date(+k.slice(0, 4), +k.slice(5, 7) - 1 + n, 1); return d.getFullYear() + '-' + pad(d.getMonth() + 1); }
+  function monthEnd(k) { return ymd(new Date(+k.slice(0, 4), +k.slice(5, 7), 0)); }
+  function monthsBetween(a, b) { var out = [], k = monthKey(a), z = monthKey(b); while (k <= z) { out.push(k); k = shiftMonth(k, 1); } return out; }
+  function isFresh(entry) { return !!entry && Date.now() - entry.at < FRESH_MS; }
+  function byTime(a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.start - b.start) || (a.net < b.net ? -1 : 1); }
+
+  function saveLocal() {
+    try {
+      var keep = {}, now = monthKey(today());
+      Object.keys(S.months).forEach(function (k) {
+        if (k >= shiftMonth(now, -1) && k <= shiftMonth(now, 2)) keep[k] = { list: S.months[k].list, at: 0 };
       });
+      localStorage.setItem('nb_data', JSON.stringify({
+        user: S.user, settings: S.settings, months: keep,
+        upcoming: S.upcoming ? { list: S.upcoming.list, at: 0 } : null
+      }));
+    } catch (e) { /* storage full or private mode: just skip */ }
   }
 
-  function refreshAll() { S.cache = {}; return load(true); }
+  function loadLocal() {
+    try {
+      var d = JSON.parse(localStorage.getItem('nb_data') || 'null');
+      if (!d || !d.user || !d.settings) return false;
+      S.user = d.user; S.settings = d.settings; S.months = d.months || {}; S.upcoming = d.upcoming || null;
+      return true;
+    } catch (e) { return false; }
+  }
+
+  // The first call after opening (or each refresh) also brings back who I am and the settings.
+  function listCall(from, to) {
+    if (S.booted) return api('list', { from: from, to: to });
+    return api('boot', { from: from, to: to }).then(function (r) {
+      S.booted = true; S.user = r.user; S.settings = r.settings;
+      showUser();
+      return r.bookings;
+    }, function (err) {
+      // An older Apps Script without 'boot' answers with one of these: fall back to two calls.
+      if (!/Unknown action|Only the Super Admin/.test(err.message)) throw err;
+      return api('me').then(function (r) {
+        S.booted = true; S.user = r.user; S.settings = r.settings; showUser();
+        return api('list', { from: from, to: to });
+      });
+    });
+  }
+
+  function fetchMonths(keys) {
+    keys = monthsBetween(keys[0] + '-01', keys[keys.length - 1] + '-01');
+    return listCall(keys[0] + '-01', monthEnd(keys[keys.length - 1])).then(function (list) {
+      var at = Date.now();
+      keys.forEach(function (k) { S.months[k] = { list: [], at: at }; });
+      list.forEach(function (b) { var e = S.months[monthKey(b.date)]; if (e) e.list.push(b); });
+      saveLocal();
+    });
+  }
+
+  function cachedRange(from, to) {
+    var out = [];
+    monthsBetween(from, to).forEach(function (k) {
+      (S.months[k] ? S.months[k].list : []).forEach(function (b) { if (b.date >= from && b.date <= to) out.push(b); });
+    });
+    return out.sort(byTime);
+  }
+  function haveRange(from, to) { return monthsBetween(from, to).every(function (k) { return !!S.months[k]; }); }
+  function freshRange(from, to) { return monthsBetween(from, to).every(function (k) { return isFresh(S.months[k]); }); }
+
+  // For the date-range calendar: use what's on the phone, fetch only what's missing or old.
+  function getRange(from, to) {
+    if (freshRange(from, to)) return Promise.resolve(cachedRange(from, to));
+    return fetchMonths(monthsBetween(from, to)).then(function () { return cachedRange(from, to); });
+  }
+
+  function upcomingList() {
+    var t = today();
+    return S.upcoming.list.filter(function (b) { return b.date >= t; });
+  }
+
+  // After saving or cancelling, change the phone's copy at once instead of waiting for Google.
+  function applyLocal(saved, removeIf) {
+    var ids = {};
+    saved.forEach(function (b) { ids[b.id] = 1; });
+    var fix = function (e) {
+      if (e) e.list = e.list.filter(function (x) { return !ids[x.id] && !(removeIf && removeIf(x)); });
+    };
+    Object.keys(S.months).forEach(function (k) { fix(S.months[k]); });
+    fix(S.upcoming);
+    saved.forEach(function (b) {
+      var e = S.months[monthKey(b.date)];
+      if (e) e.list.push(b);
+      if (S.upcoming && b.date >= today()) S.upcoming.list.push(b);
+    });
+    Object.keys(S.months).forEach(function (k) { S.months[k].list.sort(byTime); });
+    if (S.upcoming) S.upcoming.list.sort(byTime);
+    saveLocal();
+  }
+
+  var loadSeq = 0;
+  function load(silent, force) {
+    var r = range(), seq = ++loadSeq, up = S.view === 'upcoming';
+    renderDateBar();
+    var has = up ? !!S.upcoming : haveRange(r[0], r[1]);
+    if (has) render(up ? upcomingList() : cachedRange(r[0], r[1]));
+    else if (!silent) $('#view').innerHTML = '<p class="empty">Loading…</p>';
+
+    var fresh = up ? isFresh(S.upcoming) : freshRange(r[0], r[1]);
+    if (fresh && !force) return Promise.resolve();
+
+    var p = up
+      ? listCall(today(), '9999-12-31').then(function (list) { S.upcoming = { list: list, at: Date.now() }; saveLocal(); })
+      : fetchMonths(monthsBetween(r[0], r[1]).concat([shiftMonth(monthKey(r[1]), 1)])); // also the next month, ready for later
+    return p.then(function () {
+      if (seq === loadSeq) render(up ? upcomingList() : cachedRange(r[0], r[1]));
+    }).catch(function (err) {
+      if (!S.token) return;
+      if (!silent) toast(err.message, true);
+      if (seq === loadSeq && !has) {
+        $('#view').innerHTML = '<p class="empty">Could not load bookings.<br><br><button class="btn" id="retry">Try again</button></p>';
+        $('#retry').onclick = function () { load(false, true); };
+      }
+    });
+  }
+
+  // Refresh: ask Google again (also picks up new settings or a removed admin).
+  function refreshAll() {
+    S.booted = false;
+    Object.keys(S.months).forEach(function (k) { S.months[k].at = 0; });
+    if (S.upcoming) S.upcoming.at = 0;
+    return load(true, true);
+  }
 
   function renderDateBar() {
     var label, r = range(), bar = $('.datebar');
@@ -510,7 +631,8 @@
       api('cancel', { id: b.id, series: series })
         .then(function (r) {
           toast(r && r.removed > 1 ? r.removed + ' bookings cancelled' : 'Booking cancelled');
-          closeModal(); refreshAll();
+          applyLocal([], series ? function (x) { return x.groupId === b.groupId && x.date >= b.date; } : function (x) { return x.id === b.id; });
+          closeModal(); load(true);
         })
         .catch(function (e) { toast(e.message, true); btn.disabled = false; });
     }
@@ -633,7 +755,7 @@
       if (key === R.key && R.list) return drawCal();
       R.key = key; R.list = null; drawCal();
       var seq = ++R.seq;
-      api('list', { from: dates[0], to: dates[dates.length - 1] })
+      getRange(dates[0], dates[dates.length - 1])
         .then(function (list) { if (seq === R.seq) { R.list = list; drawCal(); } })
         .catch(function (e) { if (seq === R.seq) $('#rangeCal').innerHTML = '<p class="error">' + esc(e.message) + '</p>'; });
     }
@@ -772,7 +894,7 @@
       $('#formError').textContent = '';
       var call = range ? api('saveMany', { booking: data, dates: dates }) : api('save', { booking: data });
       call.then(function (saved) {
-        S.cache = {};
+        applyLocal(range ? saved : [saved]);
         if (range) { load(true); openSeriesSaved(saved); return; }
         if (S.view === 'day' && saved.date !== S.date) S.date = saved.date;
         load(true);
@@ -780,7 +902,10 @@
       }).catch(function (er) {
         $('#formError').textContent = er.message;
         btn.disabled = false; btn.textContent = label;
-        if (range) { R.key = ''; loadRange(); } // someone may have just booked: re-check the calendar
+        if (range) { // someone may have just booked: re-check the calendar with fresh data
+          R.key = ''; monthsBetween(dates[0], dates[dates.length - 1]).forEach(function (k) { if (S.months[k]) S.months[k].at = 0; });
+          loadRange();
+        }
       });
     };
   }
@@ -826,7 +951,7 @@
       e.preventDefault();
       var f = e.target;
       api('saveSettings', { settings: { openHour: f.openHour.value, closeHour: f.closeHour.value, rate: f.rate.value || 0, countryCode: f.countryCode.value } })
-        .then(function (ns) { S.settings = ns; closeModal(); toast('Settings saved'); refreshAll(); })
+        .then(function (ns) { S.settings = ns; saveLocal(); closeModal(); toast('Settings saved'); load(true); })
         .catch(function (er) { $('#sErr').textContent = er.message; });
     };
   }
@@ -932,8 +1057,9 @@
   /* ───────── start ───────── */
   if (!CONFIG.API_URL) showLogin('Setup needed: add the Apps Script URL in config.js.');
   else if (!S.token) showLogin();
+  else if (loadLocal()) startApp(); // open at once with what's saved on the phone; fresh data follows
   else {
-    api('me').then(function (r) { S.user = r.user; S.settings = r.settings; startApp(); })
+    api('me').then(function (r) { S.user = r.user; S.settings = r.settings; S.booted = true; startApp(); })
       .catch(function (e) { if (S.token) showLogin(e.message); });
   }
 })();

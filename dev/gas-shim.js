@@ -89,7 +89,13 @@ function load(codePath, opts = {}) {
       formatDate,
     },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] || null, setProperty: (k, v) => { props[k] = String(v); } }) },
-    CacheService: { getScriptCache: () => ({ get: (k) => cache[k] || null, put: (k, v) => { cache[k] = v; }, remove: (k) => { delete cache[k]; } }) },
+    CacheService: { getScriptCache: () => ({
+      get: (k) => (k in cache ? cache[k] : null),
+      put: (k, v) => { if (String(v).length > 100000) throw new Error('cache value too big'); cache[k] = String(v); },
+      getAll: (keys) => Object.fromEntries(keys.filter((k) => k in cache).map((k) => [k, cache[k]])),
+      putAll: (o) => { Object.keys(o).forEach((k) => { if (String(o[k]).length > 100000) throw new Error('too big'); cache[k] = String(o[k]); }); },
+      remove: (k) => { delete cache[k]; },
+    }) },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     ContentService: {
       MimeType: { JSON: 'json' },
@@ -122,7 +128,7 @@ function load(codePath, opts = {}) {
   };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(codePath, 'utf8'), ctx, { filename: 'Code.gs' });
-  return { ctx, main, mails, books };
+  return { ctx, main, mails, books, cache };
 }
 
 module.exports = { load };
