@@ -16,7 +16,7 @@ const G = gas.ctx;
 G.setup_();
 G.createAdmin_({ username: 'boss', name: 'Owner', email: 'owner@example.com', password: 'boss123' }, 'super');
 G.createAdmin_({ username: 'ravi', name: 'Ravi', email: 'ravi@example.com', password: 'ravi123' }, 'admin');
-G.saveSettings_({ openHour: 4, closeHour: 12, rate: 500, countryCode: '91' });
+G.saveSettings_({ openHour: 4, closeHour: 24, rate: 500, countryCode: '91' });
 const ymd = (d) => d.toISOString().slice(0, 10);
 const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return ymd(new Date(d.getTime() - d.getTimezoneOffset() * 6e4)); };
 const owner = G.findAdmin_('boss'), ravi = G.findAdmin_('ravi');
@@ -24,6 +24,7 @@ const owner = G.findAdmin_('boss'), ravi = G.findAdmin_('ravi');
   [owner, { date: day(0), net: 'L', start: 5, end: 7, name: 'Rahul Sharma', phone: '9876543210', players: 6, amount: 1000, paid: 'Paid' }],
   [ravi, { date: day(0), net: 'R', start: 6, end: 7, name: 'Kiran', phone: '9123456780', players: 4, amount: 500, paid: 'Pending' }],
   [ravi, { date: day(0), net: 'B', start: 9, end: 11, name: 'Young Stars Academy', phone: '9988776655', players: 20, amount: 2000, paid: 'Pending', notes: 'Team practice' }],
+  [owner, { date: day(0), net: 'L', start: 18, end: 20, name: 'Evening Club', phone: '9000000004', players: 8, amount: 1000, paid: 'Pending' }],
   [owner, { date: day(1), net: 'L', start: 4, end: 6, name: 'Arjun', phone: '9000000001', players: 3, amount: 1000, paid: 'Paid' }],
   [owner, { date: day(3), net: 'R', start: 7, end: 8, name: 'Sameer', phone: '9000000002', amount: 500, paid: 'Pending' }],
   [ravi, { date: day(-2), net: 'L', start: 6, end: 8, name: 'Old booking', phone: '9000000003', amount: 1000, paid: 'Paid' }],

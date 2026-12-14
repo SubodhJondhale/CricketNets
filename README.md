@@ -1,4 +1,4 @@
-# Cricket Net Booking
+# Neo Cricket Club — Net Booking
 
 A mobile-friendly booking site for two nets (Left and Right). Only Admins and the Super Admin can use it.
 
@@ -70,7 +70,7 @@ each admin. They can change their password from ☰ → **Change my password**.
 
 | | |
 |---|---|
-| **Hours** | 4 AM – 12 PM, 1-hour slots (change in ☰ → Settings) |
+| **Hours** | 4 AM – 12 AM (midnight), 1-hour slots (change in ☰ → Settings) |
 | **Booking** | Left, Right or Both nets; one booking can cover several hours; no limit on how far ahead |
 | **Date range** | Book the same net and time for many days at once (up to 180). A calendar shows each day: tap a day to remove it, or tap a weekday name (e.g. Sun) to remove all of those. Days already booked are shown in red and skipped. Cancelling offers "only this day" or "this day and all later days". |
 | **Clashes** | Blocked by the server, so two admins can't book the same net and hour, even at the same moment |

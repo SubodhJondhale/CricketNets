@@ -1,4 +1,4 @@
-/* Cricket Net Booking — website logic. Talks to the Google Apps Script in apps-script/Code.gs. */
+/* Neo Cricket Club — net booking website logic. Talks to the Google Apps Script in apps-script/Code.gs. */
 (function () {
   'use strict';
 
@@ -246,6 +246,15 @@
         else openForm({ date: S.date, net: el.dataset.net, start: +el.dataset.h, end: +el.dataset.h + 1 });
       };
     });
+
+    // The day is long (4 AM – midnight): when today opens, jump to the current hour.
+    // Only once per visit, so the one-minute auto-refresh never moves the page.
+    if (S.date !== today()) S.scrolledFor = '';
+    else if (S.scrolledFor !== S.date) {
+      S.scrolledFor = S.date;
+      var nowEl = $('#view .tl.now');
+      if (nowEl) window.scrollTo({ top: Math.max(0, nowEl.getBoundingClientRect().top + window.scrollY - 100), behavior: 'smooth' });
+    }
   }
 
   function findBooking(id, list) { return list.filter(function (b) { return b.id === id; })[0]; }
@@ -363,7 +372,7 @@
   }
 
   function waLink(b) {
-    var lines = ['Hello ' + b.name + ',', 'Your cricket net booking is confirmed ✅', '',
+    var lines = ['Hello ' + b.name + ',', 'Your net booking at Neo Cricket Club is confirmed ✅', '',
       '🏏 ' + NETS[b.net], '📅 ' + longDate(b.date), '⏰ ' + timeRange(b)];
     if (b.players) lines.push('👥 ' + b.players + ' players');
     if (b.amount) lines.push('💰 ' + money(b.amount) + ' (' + b.paid + ')');
@@ -387,7 +396,7 @@
 
   function waSeriesLink(list) {
     var b = list[0], n = list.length;
-    var lines = ['Hello ' + b.name + ',', 'Your cricket net bookings are confirmed ✅', '',
+    var lines = ['Hello ' + b.name + ',', 'Your net bookings at Neo Cricket Club are confirmed ✅', '',
       '🏏 ' + NETS[b.net], '⏰ ' + timeRange(b), '📅 ' + n + ' days:']
       .concat(compactDates(list.map(function (x) { return x.date; })));
     if (b.players) lines.push('👥 ' + b.players + ' players');

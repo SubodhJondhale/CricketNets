@@ -1,5 +1,5 @@
 /**
- * Cricket Net Booking — backend.
+ * Neo Cricket Club net booking — backend.
  *
  * This runs free inside Google Apps Script, attached to your Google Sheet.
  * The Sheet is the database. There is no server for you to run or pay for.
@@ -12,7 +12,7 @@ var BOOKING_COLS = ['id', 'date', 'net', 'start', 'end', 'name', 'phone', 'playe
   'createdBy', 'createdAt', 'updatedBy', 'updatedAt', 'groupId'];
 var ADMIN_COLS = ['username', 'name', 'email', 'role', 'salt', 'hash', 'ver', 'active'];
 var SETTING_COLS = ['key', 'value'];
-var DEFAULT_SETTINGS = { openHour: '4', closeHour: '12', rate: '0', countryCode: '91' };
+var DEFAULT_SETTINGS = { openHour: '4', closeHour: '24', rate: '0', countryCode: '91' };
 var TOKEN_DAYS = 30;
 var NET_NAMES = { L: 'Left Net', R: 'Right Net', B: 'Both Nets' };
 var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -503,7 +503,7 @@ function buildXlsx_(title, list) {
 }
 
 function sendMonthEmail_(key, list, recipients, note) {
-  var title = 'Cricket Net Bookings - ' + monthLabel_(key);
+  var title = 'Neo Cricket Club Bookings - ' + monthLabel_(key);
   var s = summary_(list);
   var body = (note ? note + '\n\n' : '') +
     'Attached: all bookings for ' + monthLabel_(key) + '.\n\n' +
