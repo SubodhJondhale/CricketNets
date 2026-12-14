@@ -343,7 +343,8 @@ function cleanBooking_(d, s) {
     throw fail_('Time must be between ' + hourLabel_(s.openHour) + ' and ' + hourLabel_(s.closeHour) + '.');
   }
   if (!b.name) throw fail_('Enter the customer name.');
-  if (b.phone.replace(/\D/g, '').length < 10) throw fail_('Enter a valid phone number.');
+  var digits = b.phone.replace(/\D/g, '').length; // phone is optional, but if given it must be complete
+  if (digits && digits < 10) throw fail_('Phone number looks too short. Enter at least 10 digits, or leave it empty.');
   return b;
 }
 

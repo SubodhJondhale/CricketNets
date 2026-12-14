@@ -8,6 +8,9 @@
   var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
+  // Contact Picker: works in Chrome on Android. iPhones (Safari) and computers don't offer it to websites.
+  var CAN_PICK_CONTACT = !!(navigator.contacts && navigator.contacts.select);
+
   var S = {
     token: localStorage.getItem('nb_token') || '',
     user: null,
@@ -274,25 +277,69 @@
   }
 
   function renderWeek(list) {
-    var o = S.settings.openHour, c = S.settings.closeHour, start = weekStart(S.date), occ = occupancy(list), t = today();
-    var html = '<div class="weekgrid"><div></div>';
-    for (var i = 0; i < 7; i++) {
-      var d = addDays(start, i), dd = parse(d);
-      html += '<button class="wh' + (d === t ? ' today' : '') + '" data-date="' + d + '">' + DAYS[dd.getDay()] + '<b>' + dd.getDate() + '</b></button>';
-    }
-    for (var h = o; h < c; h++) {
-      html += '<div class="tl">' + hourLabel(h).replace(' ', '') + '</div>';
-      for (var j = 0; j < 7; j++) {
-        var day = addDays(start, j), x = occ[day] || { L: {}, R: {} }, p = isPastSlot(day, h) ? ' p' : '';
-        html += '<button class="wcell" data-date="' + day + '" aria-label="' + day + ' ' + hourLabel(h) + '">' +
-          '<i class="' + (x.L[h] ? 'b' : '') + p + '"></i><i class="' + (x.R[h] ? 'b' : '') + p + '"></i></button>';
+    var o = S.settings.openHour, c = S.settings.closeHour, start = weekStart(S.date), t = today();
+    var days = [], i, j, h;
+    for (i = 0; i < 7; i++) days.push(addDays(start, i));
+    // Columns: time | for each day: Left, Right, small gap
+    var cols = '34px';
+    for (i = 0; i < 7; i++) cols += ' minmax(0,1fr) minmax(0,1fr)' + (i < 6 ? ' 5px' : '');
+    var colOf = function (dayIdx, net) { return 2 + dayIdx * 3 + (net === 'R' ? 1 : 0); };
+    var HEAD = 2; // rows 1-2 are the day and L/R headers
+    // Net name inside each box: a letter on phones, the full word on wider screens.
+    var netTag = function (n) {
+      var short = n === 'B' ? 'L+R' : n, full = n === 'B' ? 'Both' : n === 'L' ? 'Left' : 'Right';
+      return '<span class="s">' + short + '</span><span class="f">' + full + '</span>';
+    };
+
+    var html = '<div class="wk-legend">' +
+      '<span><b class="lr-key">L</b> Left net</span><span><b class="lr-key">R</b> Right net</span>' +
+      '<span><i class="k bk"></i>Booked</span><span><i class="k both"></i>Both nets</span>' +
+      '<span><i class="k free"></i>Free</span><span><i class="k past"></i>Past</span></div>' +
+      '<div class="wk" style="grid-template-columns:' + cols + ';grid-template-rows:36px 18px repeat(' + (c - o) + ', 28px)">';
+
+    days.forEach(function (d, k) {
+      var dd = parse(d), col = colOf(k, 'L');
+      html += '<button class="wk-day' + (d === t ? ' today' : '') + (d < t ? ' old' : '') + '" data-date="' + d +
+        '" style="grid-column:' + col + ' / span 2">' + DAYS[dd.getDay()] + '<b>' + dd.getDate() + '</b></button>' +
+        '<span class="wk-lr" style="grid-row:2;grid-column:' + col + '">L</span>' +
+        '<span class="wk-lr" style="grid-row:2;grid-column:' + (col + 1) + '">R</span>';
+    });
+
+    var occ = {};
+    list.forEach(function (b) {
+      var k = days.indexOf(b.date), s = Math.max(b.start, o), e = Math.min(b.end, c);
+      if (k < 0 || s >= e) return;
+      for (h = s; h < e; h++) {
+        if (b.net !== 'R') occ[b.date + 'L' + h] = 1;
+        if (b.net !== 'L') occ[b.date + 'R' + h] = 1;
+      }
+      var colStart = colOf(k, b.net === 'R' ? 'R' : 'L');
+      var words = b.name.trim().split(/\s+/);
+      var label = b.net !== 'B' ? b.name.trim().charAt(0) : // one net: first letter; both nets: initials (e.g. YSA)
+        words.length > 1 ? words.slice(0, 3).map(function (w) { return w.charAt(0); }).join('') : b.name.trim().slice(0, 3);
+      html += '<button class="wk-bk' + (b.net === 'B' ? ' both' : '') + (isPastSlot(b.date, e - 1) ? ' past' : '') +
+        '" data-id="' + esc(b.id) + '" title="' + esc(b.name + ' · ' + NETS[b.net] + ' · ' + timeRange(b)) + '"' +
+        ' style="grid-row:' + (s - o + HEAD + 1) + ' / span ' + (e - s) + ';grid-column:' + colStart + ' / span ' + (b.net === 'B' ? 2 : 1) + '">' +
+        '<small class="wk-net">' + netTag(b.net) + '</small>' + esc(label.toUpperCase()) + '</button>';
+    });
+
+    for (h = o; h < c; h++) {
+      var row = h - o + HEAD + 1;
+      html += '<div class="tl" style="grid-row:' + row + '">' + hourLabel(h).replace(' ', '') + '</div>';
+      for (j = 0; j < 7; j++) {
+        ['L', 'R'].forEach(function (n) {
+          if (occ[days[j] + n + h]) return;
+          html += '<button class="wk-free' + (isPastSlot(days[j], h) ? ' past' : '') + '" data-date="' + days[j] +
+            '" aria-label="' + NETS[n] + ' ' + days[j] + ' ' + hourLabel(h) + ' free" style="grid-row:' + row +
+            ';grid-column:' + colOf(j, n) + '">' + netTag(n) + '</button>';
+        });
       }
     }
-    html += '</div><div class="legend"><span><i style="background:var(--free);border:1px solid var(--free-line)"></i>Free</span>' +
-      '<span><i style="background:var(--booked-line)"></i>Booked</span><span>Each box: Left | Right net</span>' +
-      '<span>Tap a day to open it</span></div>';
+    html += '</div><p class="wk-help">Tap a coloured block to see the booking. Tap a day or an empty box to open that day.</p>';
+
     $('#view').innerHTML = html;
     $('#view').querySelectorAll('[data-date]').forEach(function (el) { el.onclick = function () { goDay(el.dataset.date); }; });
+    $('#view').querySelectorAll('.wk-bk').forEach(function (el) { el.onclick = function () { openBooking(findBooking(el.dataset.id, list)); }; });
   }
 
   /* ───────── Month view ───────── */
@@ -405,17 +452,45 @@
     return waUrl(b.phone, lines);
   }
 
+  // WhatsApp needs a phone number: without one, show a grey button that explains why.
+  function waButton(phone, makeLink) {
+    if (phone) return '<a class="btn wa" target="_blank" rel="noopener" href="' + esc(makeLink()) + '">WhatsApp</a>';
+    return '<button type="button" class="btn nowa" id="noWa">WhatsApp ✕</button>';
+  }
+  function wireNoWa() {
+    var x = $('#noWa');
+    if (x) x.onclick = function () { toast('No phone number on this booking, so WhatsApp can’t be sent. Tap Edit to add one.', true); };
+  }
+
+  // Asks a question in a popup. Resolves true (first button) or false.
+  function askBox(title, text, okLabel, cancelLabel) {
+    return new Promise(function (resolve) {
+      var box = document.createElement('div');
+      box.className = 'overlay ask';
+      box.innerHTML = '<div class="ask-card card" role="alertdialog" aria-modal="true"><h3>' + esc(title) + '</h3><p>' + esc(text) + '</p>' +
+        '<div class="actions"><button class="btn" data-a="0">' + esc(cancelLabel) + '</button>' +
+        '<button class="btn primary" data-a="1">' + esc(okLabel) + '</button></div></div>';
+      document.body.appendChild(box);
+      box.onclick = function (e) {
+        var a = e.target.closest('[data-a]');
+        if (!a && e.target !== box) return;
+        box.remove();
+        resolve(!!a && a.dataset.a === '1');
+      };
+    });
+  }
+
   function detailRow(k, v) { return '<div><dt>' + k + '</dt><dd>' + v + '</dd></div>'; }
 
   function openBooking(b, justSaved) {
     if (!b) return;
     openModal(head(b.name) +
-      (justSaved ? '<div class="success">✅ Booking saved. Send the customer a WhatsApp confirmation:</div>' : '') +
+      (justSaved ? '<div class="success">✅ Booking saved.' + (b.phone ? ' Send the customer a WhatsApp confirmation:' : '') + '</div>' : '') +
       '<dl class="detail">' +
       detailRow('Date', longDate(b.date)) +
       detailRow('Net', NETS[b.net]) +
       detailRow('Time', timeRange(b) + ' (' + (b.end - b.start) + ' hr' + (b.end - b.start > 1 ? 's' : '') + ')') +
-      detailRow('Phone', '<a href="tel:' + esc(b.phone) + '">' + esc(b.phone) + '</a>') +
+      detailRow('Phone', b.phone ? '<a href="tel:' + esc(b.phone) + '">' + esc(b.phone) + '</a>' : '<span class="muted">Not given</span>') +
       (b.players ? detailRow('Players', b.players) : '') +
       detailRow('Amount', (b.amount ? money(b.amount) + ' · ' : '') + '<span class="tag ' + (b.paid === 'Paid' ? 'paid' : 'pend') + '">' + esc(b.paid) + '</span>') +
       (b.groupId ? detailRow('Repeat', '🔁 Part of a date-range booking') : '') +
@@ -424,10 +499,11 @@
       '<p class="audit">Booked by <b>' + esc(b.createdBy) + '</b> on ' + esc(b.createdAt) +
       (b.updatedBy ? '<br>Last edited by <b>' + esc(b.updatedBy) + '</b> on ' + esc(b.updatedAt) : '') + '</p>' +
       '<div class="actions" id="bkActions">' +
-      '<a class="btn wa" target="_blank" rel="noopener" href="' + esc(waLink(b)) + '">WhatsApp</a>' +
+      waButton(b.phone, function () { return waLink(b); }) +
       '<button class="btn" id="editBk">✏️ Edit</button>' +
       '<button class="btn danger" id="cancelBk">Cancel booking</button></div>');
     $('#editBk').onclick = function () { openForm(b); };
+    wireNoWa();
 
     function doCancel(series, btn) {
       btn.disabled = true;
@@ -458,17 +534,18 @@
   function openSeriesSaved(list) {
     var b = list[0], n = list.length;
     openModal(head(b.name) +
-      '<div class="success">✅ ' + n + ' booking' + (n > 1 ? 's' : '') + ' saved. Send the customer a WhatsApp confirmation:</div>' +
+      '<div class="success">✅ ' + n + ' booking' + (n > 1 ? 's' : '') + ' saved.' + (b.phone ? ' Send the customer a WhatsApp confirmation:' : '') + '</div>' +
       '<dl class="detail">' +
       detailRow('Net', NETS[b.net]) +
       detailRow('Time', timeRange(b)) +
       detailRow('Days', n + '<br><span class="muted" style="font-weight:400">' + compactDates(list.map(function (x) { return x.date; })).map(esc).join('<br>') + '</span>') +
-      detailRow('Phone', esc(b.phone)) +
+      detailRow('Phone', b.phone ? esc(b.phone) : '<span class="muted">Not given</span>') +
       (b.amount ? detailRow('Amount', money(b.amount) + ' per day<br>Total ' + money(b.amount * n) + ' · <span class="tag ' + (b.paid === 'Paid' ? 'paid' : 'pend') + '">' + esc(b.paid) + '</span>') : '') +
       '</dl>' +
-      '<div class="actions"><a class="btn wa" target="_blank" rel="noopener" href="' + esc(waSeriesLink(list)) + '">WhatsApp</a>' +
+      '<div class="actions">' + waButton(b.phone, function () { return waSeriesLink(list); }) +
       '<button class="btn" id="doneBk">Done</button></div>');
     $('#doneBk').onclick = closeModal;
+    wireNoWa();
   }
 
   /* ───────── Booking form ───────── */
@@ -503,10 +580,13 @@
       '<div class="row2"><label>From<select name="start">' + hourOptions(o, c - 1, start) + '</select></label>' +
       '<label>To<select name="end">' + hourOptions(start + 1, c, end) + '</select></label></div>' +
       '<label>Customer name<input name="name" value="' + esc(b.name) + '" autocomplete="off" required></label>' +
-      '<div class="row2"><label>Phone<input name="phone" type="tel" inputmode="tel" value="' + esc(b.phone) + '" required></label>' +
-      '<label>Players<input name="players" type="number" inputmode="numeric" min="0" value="' + esc(b.players || '') + '"></label></div>' +
-      '<div class="row2"><label><span id="amtLabel">Amount (₹)</span><input name="amount" type="number" inputmode="decimal" min="0" value="' + esc(b.amount || '') + '"></label>' +
-      '<label>Payment' + radios('paid', [['Pending', 'Pending'], ['Paid', 'Paid']], b.paid || 'Pending') + '</label></div>' +
+      '<label>Phone <span class="opt">(optional, needed for WhatsApp)</span><span class="phone-row">' +
+      '<input name="phone" type="tel" inputmode="tel" autocomplete="tel" value="' + esc(b.phone) + '">' +
+      (CAN_PICK_CONTACT ? '<button type="button" class="btn contact-btn" id="pickContact">📇 Contacts</button>' : '') +
+      '</span></label><div id="phoneChoices" class="phone-choices hidden"></div>' +
+      '<div class="row2"><label>Players <span class="opt">(optional)</span><input name="players" type="number" inputmode="numeric" min="0" value="' + esc(b.players || '') + '"></label>' +
+      '<label><span id="amtLabel">Amount (₹)</span><input name="amount" type="number" inputmode="decimal" min="0" value="' + esc(b.amount || '') + '"></label></div>' +
+      '<label>Payment' + radios('paid', [['Pending', 'Pending'], ['Paid', 'Paid']], b.paid || 'Pending') + '</label>' +
       '<label>Notes<textarea name="notes" rows="2">' + esc(b.notes) + '</textarea></label>' +
       '<p id="formError" class="error"></p>' +
       '<button class="btn primary wide" type="submit">' + (editing ? 'Save changes' : 'Book') + '</button>' +
@@ -637,6 +717,33 @@
     f.amount.oninput = function () { amountTouched = true; if (isRange()) drawCal(); };
     autoAmount();
 
+    // Pick a customer from the phone's contacts (Android Chrome; iPhones don't allow this for websites).
+    function setPhone(tel) {
+      f.phone.value = String(tel).replace(/[^\d+]/g, '');
+      $('#phoneChoices').classList.add('hidden');
+    }
+    if ($('#pickContact')) $('#pickContact').onclick = function () {
+      navigator.contacts.select(['name', 'tel'], { multiple: false }).then(function (picked) {
+        var ct = picked && picked[0];
+        if (!ct) return;
+        var name = (ct.name || []).filter(Boolean)[0];
+        var tels = (ct.tel || []).map(function (t) { return String(t).trim(); }).filter(Boolean)
+          .filter(function (t, i, a) { return a.indexOf(t) === i; });
+        if (name && !f.name.value.trim()) f.name.value = name;
+        if (!tels.length) { toast('That contact has no phone number.', true); return; }
+        if (tels.length === 1) { setPhone(tels[0]); return; }
+        // More than one number: let the admin choose.
+        var box = $('#phoneChoices');
+        box.innerHTML = '<span class="muted">Which number?</span>' + tels.map(function (t) {
+          return '<button type="button" class="btn small" data-tel="' + esc(t) + '">' + esc(t) + '</button>';
+        }).join('');
+        box.classList.remove('hidden');
+        box.querySelectorAll('[data-tel]').forEach(function (el) { el.onclick = function () { setPhone(el.dataset.tel); }; });
+      }).catch(function () { /* the admin closed the contacts list */ });
+    };
+
+    var noPhoneOk = false;
+    f.phone.addEventListener('input', function () { noPhoneOk = false; });
     f.onsubmit = function (e) {
       e.preventDefault();
       var range = isRange();
@@ -646,10 +753,19 @@
         paid: f.paid.value, notes: f.notes.value
       };
       var dates = range ? selectedDates() : [];
+      var digits = data.phone.replace(/\D/g, '').length;
       var err = range && !dates.length ? 'Pick at least one day in the range.' :
         !range && !data.date ? 'Pick a date.' : !data.name ? 'Enter the customer name.' :
-        data.phone.replace(/\D/g, '').length < 10 ? 'Enter a valid phone number.' : '';
+        digits && digits < 10 ? 'Phone number looks too short. Enter at least 10 digits, or leave it empty.' : '';
       if (err) { $('#formError').textContent = err; return; }
+      if (!digits && !noPhoneOk) {
+        askBox('No phone number', 'Without a phone number, the WhatsApp confirmation will not work for this booking. Save it anyway?',
+          'Save without phone', 'Add phone').then(function (yes) {
+          if (yes) { noPhoneOk = true; f.requestSubmit ? f.requestSubmit() : f.onsubmit({ preventDefault: function () {} }); }
+          else f.phone.focus();
+        });
+        return;
+      }
       var btn = f.querySelector('button[type=submit]');
       var label = editing ? 'Save changes' : 'Book';
       btn.disabled = true; btn.textContent = range ? 'Saving ' + dates.length + ' days…' : 'Saving…';

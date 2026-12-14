@@ -55,6 +55,12 @@ http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify(gas.main.getSheetByName('Bookings').rows, null, 1));
   }
+  if (req.url === '/?fakeContacts') { // computers have no contacts list: pretend to be an Android phone that does
+    const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8').replace('<script src="config.js">',
+      "<script>Object.defineProperty(navigator,'contacts',{value:{select:()=>Promise.resolve([{name:['Rohit Kumar'],tel:['+91 98111 22233','+91 98111 22233','098111 44455']}])}});</script>\n  <script src=\"config.js\">");
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    return res.end(html);
+  }
   const file = path.join(root, req.url === '/' ? 'index.html' : path.normalize(req.url).replace(/^[/\\]+/, ''));
   if (!file.startsWith(root) || !types[path.extname(file)] || !fs.existsSync(file)) { res.writeHead(404); return res.end('Not found'); }
   res.writeHead(200, { 'Content-Type': types[path.extname(file)], 'Cache-Control': 'no-store' });
